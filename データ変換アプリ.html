@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>客数データ 自動抽出・色分けアプリ（ソート＆凡例対応版）</title>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js"></script>
+    <style>
+        body { font-family: "Meiryo", sans-serif; background-color: #f0f4f8; margin: 0; padding: 30px 20px; }
+        .container { max-width: 900px; margin: 0 auto; background: #fff; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.08); }
+        h1 { text-align: center; color: #1e293b; margin-bottom: 10px; }
+        p.subtitle { text-align: center; color: #64748b; margin-bottom: 30px; }
+        .upload-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; margin-bottom: 30px; }
+        .upload-box { border: 2px dashed #94a3b8; background-color: #f8fafc; border-radius: 8px; padding: 25px; text-align: center; cursor: pointer; transition: all 0.3s ease; }
+        .upload-box:hover, .upload-box.dragover { border-color: #3b82f6; background-color: #eff6ff; }
+        .file-info { font-size: 14px; color: #059669; margin-top: 10px; font-weight: bold; display: none; }
+        .btn-container { text-align: center; }
+        button { background-color: #2563eb; color: white; border: none; padding: 16px 48px; font-size: 18px; font-weight: bold; border-radius: 8px; cursor: pointer; transition: background 0.2s; box-shadow: 0 4px 6px rgba(37,99,235,0.2); }
+        button:hover { background-color: #1d4ed8; }
+        button:disabled { background-color: #cbd5e1; cursor: not-allowed; box-shadow: none; }
+        input[type="file"] { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>客数データ 自動抽出・色分けアプリ</h1>
+    <p class="subtitle">商圏データをドロップすると、日付順に整列・色分けし目標フォーマットに変換します。</p>
+    
+    <div class="upload-grid">
+        <div class="upload-box" id="drop-全" onclick="document.getElementById('file-全').click()">
+            <h3>① 「全」データ</h3>
+            <div class="file-info" id="info-全">✅ <span></span></div>
+            <input type="file" id="file-全" accept=".csv, .xlsx" onchange="handleFileSelect('全', this.files)">
+        </div>
+        <div class="upload-box" id="drop-高" onclick="document.getElementById('file-高').click()">
+            <h3>② 「高」データ</h3>
+            <div class="file-info" id="info-高">✅ <span></span></div>
+            <input type="file" id="file-高" accept=".csv, .xlsx" onchange="handleFileSelect('高', this.files)">
+        </div>
+        <div class="upload-box" id="drop-低" onclick="document.getElementById('file-低').click()">
+            <h3>③ 「低」データ</h3>
+            <div class="file-info" id="info-低">✅ <span></span></div>
+            <input type="file" id="file-低" accept=".csv, .xlsx" onchange="handleFileSelect('低', this.files)">
+        </div>
+        <div class="upload-box" id="drop-1" onclick="document.getElementById('file-1').click()">
+            <h3>④ 「1」データ</h3>
+            <div class="file-info" id="info-1">✅ <span></span></div>
+            <input type="file" id="file-1" accept=".csv, .xlsx" onchange="handleFileSelect('1', this.files)">
+        </div>
+    </div>
+
+    <div class="btn-container">
+        <button id="process-btn" onclick="processData()" disabled>目標フォーマットでExcelをダウンロード</button>
+    </div>
+</div>
+
+<script>
+    const fileData = { "全": null, "高": null, "低": null, "1": null };
+    const types = ["全", "高", "低", "1"];
+
+    types.forEach(type => {
+        const box = document.getElementById(`drop-${type}`);
+        box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("dragover"); });
+        box.addEventListener("dragleave", () => { box.classList.remove("dragover"); });
+        box.addEventListener("drop", (e) => {
+            e.preventDefault(); box.classList.remove("dragover");
+            handleFileSelect(type, e.dataTransfer.files);
+        });
+    });
+
+    function handleFileSelect(type, files) {
+        if (files.length === 0) return;
+        const file = files[0];
+        const reader = new FileReader();
+        
+        reader.onload = function(e) {
+            try {
+                const data = new Uint8Array(e.target.result);
+                const wb = XLSX.read(data, {type: 'array'});
+                const ws = wb.Sheets[wb.SheetNames[0]];
+                const rawRows = XLSX.utils.sheet_to_json(ws, {header: 1, defval: ""});
+                
+                if (rawRows.length < 10) {
+                    alert("データが不足しています。");
+                    return;
+                }
+                
+                fileData[type] = rawRows;
+                const info = document.getElementById(`info-${type}`);
+                info.querySelector("span").textContent = file.name;
+                info.style.display = "block";
+                
+                document.getElementById("process-btn").disabled = false;
+            } catch(err) {
+                alert("ファイルの読み込みに失敗しました。");
+            }
+        };
+        reader.readAsArrayBuffer(file);
+    }
+
+    async function processData() {
+        const workbook = new ExcelJS.Workbook();
+        let processedCount = 0;
+
+        for (const type of types) {
+            const rawRows = fileData[type];
+            if (!rawRows) continue;
+
+            const sheet = workbook.addWorksheet(type);
+            const outputRows = [];
+
+            // 1. 店舗名行の特定
+            let shopRowIndex = -1;
+            for(let i = 0; i < Math.min(20, rawRows.length); i++) {
+                if(rawRows[i] && rawRows[i].some(cell => String(cell).includes("台数"))) {
+                    shopRowIndex = i;
+                    break;
+                }
+            }
+            if (shopRowIndex === -1) continue;
+            let itemRowIndex = shopRowIndex + 1;
+
+            // 上部の基本情報を維持
+            for (let i = 0; i < shopRowIndex; i++) {
+                outputRows.push([...rawRows[i]] || []);
+            }
+
+            // D列5〜8行目（インデックス4〜7, 列3）に「色の意味」の凡例を自動入力
+            for (let i = 4; i <= 7; i++) {
+                if (!outputRows[i]) outputRows[i] = [];
+                while (outputRows[i].length <= 3) outputRows[i].push("");
+            }
+            outputRows[4][3] = "【セルの色の意味（ヒートマップ）】";
+            outputRows[5][3] = "■ 濃色（緑/青/橙/紫） ： その月の『最高値』レベル（良い）";
+            outputRows[6][3] = "■ 白色 ： その月の『平均・中間』レベル";
+            outputRows[7][3] = "■ 赤色 ： その月の『最低値』レベル（注意）";
+
+            let shopRow = rawRows[shopRowIndex];
+            let itemRow = rawRows[itemRowIndex];
+            
+            // 2. 必要な列のインデックス調査
+            let totalGuestCol = -1;
+            let areaAvgGuestCol = -1;
+            let shops = [];
+            let currentShop = "";
+
+            for (let j = 0; j < itemRow.length; j++) {
+                let itemName = String(itemRow[j]).trim();
+                if (itemName === "総客数【人】" || itemName === "総客数") totalGuestCol = j;
+
+                let sName = String(shopRow[j]).trim();
+                if (sName !== "" && !sName.includes("総台数") && !sName.includes("エリア平均")) {
+                    if (sName !== currentShop) {
+                        currentShop = sName;
+                        shops.push({ name: sName, start: j, guestCol: -1, shareCol: -1, supportCol: -1 });
+                    }
+                }
+                if (sName.includes("エリア平均") && (itemName === "客数【人】" || itemName === "客数")) {
+                    areaAvgGuestCol = j;
+                }
+            }
+
+            shops.forEach(shop => {
+                for (let k = shop.start; k < shop.start + 8 && k < itemRow.length; k++) {
+                    let nextShop = String(shopRow[k]).trim();
+                    if (nextShop !== "" && nextShop !== shop.name && k !== shop.start) break;
+
+                    let itemName = String(itemRow[k]).trim();
+                    if (itemName === "客数【人】" || itemName === "客数") shop.guestCol = k;
+                    if (itemName === "占有率【％】" || itemName === "占有率") shop.shareCol = k;
+                    if (itemName === "支持率【％】" || itemName === "支持率") shop.supportCol = k;
+                }
+            });
+
+            // 3. 抽出する列インデックス
+            let extractIndices = [0, totalGuestCol]; 
+            shops.forEach(shop => {
+                extractIndices.push(shop.guestCol, shop.shareCol, shop.supportCol);
+            });
+            extractIndices.push(areaAvgGuestCol);
+
+            // 4. 新しいヘッダーの構築
+            let newShopRow = [shopRow[0] || ""];
+            let newItemRow = [""];
+            newShopRow.push("");
+            newItemRow.push("総客数【人】");
+
+            shops.forEach(shop => {
+                newShopRow.push(shop.name, "", "");
+                newItemRow.push("客数【人】", "占有率【％】", "支持率【％】");
+            });
+            newShopRow.push("エリア平均");
+            newItemRow.push("客数【人】");
+
+            outputRows.push(newShopRow);
+            outputRows.push(newItemRow);
+
+            const tableStartRow = outputRows.length - 1; 
+
+            // 5. データ行の抽出と日付順ソート処理
+            let summaryRows = [];
+            let dateRows = [];
+
+            for (let i = itemRowIndex + 1; i < rawRows.length; i++) {
+                let row = rawRows[i];
+                if (!row || String(row[0]).trim() === "") continue;
+                
+                let newRow = [];
+                extractIndices.forEach((idx, colIndex) => {
+                    if (idx !== -1 && idx !== undefined) {
+                        let val = row[idx];
+                        if (colIndex === 0) {
+                            newRow.push(val);
+                        } else {
+                            let strVal = String(val).trim().replace(/,/g, '');
+                            let num = Number(strVal);
+                            if (!isNaN(num) && strVal !== "") {
+                                newRow.push(Math.round(num));
+                            } else {
+                                newRow.push(val); 
+                            }
+                        }
+                    } else {
+                        newRow.push("");
+                    }
+                });
+
+                // 日付を認識してソート用のキーを作成
+                let dateStr = String(newRow[0]);
+                let dateMatch = dateStr.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+                
+                if (dateMatch) {
+                    let y = dateMatch[1];
+                    let m = dateMatch[2].padStart(2, '0');
+                    let d = dateMatch[3].padStart(2, '0');
+                    newRow._sortKey = `${y}/${m}/${d}`; // 並べ替え用
+                    dateRows.push(newRow);
+                } else {
+                    // 「期間平均」「期間合計」などの行はそのまま上部にキープ
+                    summaryRows.push(newRow);
+                }
+            }
+
+            // 古い日付から順に並べ替え（昇順ソート）
+            dateRows.sort((a, b) => a._sortKey.localeCompare(b._sortKey));
+            dateRows.forEach(r => delete r._sortKey); // 不要なキーを削除
+
+            // サマリー行の後に、整列された日付行を結合
+            summaryRows.forEach(r => outputRows.push(r));
+            dateRows.forEach(r => outputRows.push(r));
+
+            sheet.addRows(outputRows);
+
+            // 6. 全セルへの枠線（罫線）の適用
+            const tableEndRow = outputRows.length;
+            for (let r = tableStartRow; r <= tableEndRow; r++) {
+                let row = sheet.getRow(r);
+                for (let c = 1; c <= extractIndices.length; c++) {
+                    let cell = row.getCell(c);
+                    cell.border = {
+                        top: {style:'thin'}, 
+                        left: {style:'thin'}, 
+                        bottom: {style:'thin'}, 
+                        right: {style:'thin'}
+                    };
+                }
+            }
+
+            // 凡例（レジェンド）の文字色を少し装飾
+            try {
+                sheet.getCell('D5').font = { bold: true, color: { argb: 'FF333333' } }; // タイトル
+                sheet.getCell('D6').font = { color: { argb: 'FF0066CC' } }; // 濃色説明（青み）
+                sheet.getCell('D8').font = { color: { argb: 'FFE60000' } }; // 赤色説明（赤）
+            } catch(e) {}
+
+            // 7. 色分け（ヒートマップ）の適用
+            let startRow = -1, endRow = -1;
+            sheet.eachRow((row, rowNumber) => {
+                let val = String(row.getCell(1).value || "");
+                if (val.match(/^\d{4}\/\d{1,2}\/\d{1,2}/)) {
+                    if (startRow === -1) startRow = rowNumber;
+                    endRow = rowNumber;
+                }
+            });
+
+            if (startRow !== -1 && endRow !== -1) {
+                const rules = {
+                    guest: { type: 'colorScale', cfvo: [{type: 'min'}, {type: 'percentile', value: 50}, {type: 'max'}], 
+                             color: [{argb: 'FFFFB3B3'}, {argb: 'FFFFFFFF'}, {argb: 'FF5CD65C'}] },
+                    share: { type: 'colorScale', cfvo: [{type: 'min'}, {type: 'percentile', value: 50}, {type: 'max'}], 
+                             color: [{argb: 'FFFFB3B3'}, {argb: 'FFFFFFFF'}, {argb: 'FF66B2FF'}] },
+                    support: { type: 'colorScale', cfvo: [{type: 'min'}, {type: 'percentile', value: 50}, {type: 'max'}], 
+                               color: [{argb: 'FFFFB3B3'}, {argb: 'FFFFFFFF'}, {argb: 'FFFFB366'}] },
+                    total: { type: 'colorScale', cfvo: [{type: 'min'}, {type: 'percentile', value: 50}, {type: 'max'}], 
+                             color: [{argb: 'FFFFB3B3'}, {argb: 'FFFFFFFF'}, {argb: 'FFD699FF'}] }
+                };
+
+                // 総客数(B列)
+                sheet.addConditionalFormatting({ ref: `B${startRow}:B${endRow}`, rules: [rules.total] });
+
+                // 各店舗（C列以降）
+                let currentCol = 3;
+                shops.forEach(() => {
+                    let colG = sheet.getColumn(currentCol).letter;
+                    let colShare = sheet.getColumn(currentCol + 1).letter;
+                    let colSupp = sheet.getColumn(currentCol + 2).letter;
+                    
+                    sheet.addConditionalFormatting({ ref: `${colG}${startRow}:${colG}${endRow}`, rules: [rules.guest] });
+                    sheet.addConditionalFormatting({ ref: `${colShare}${startRow}:${colShare}${endRow}`, rules: [rules.share] });
+                    sheet.addConditionalFormatting({ ref: `${colSupp}${startRow}:${colSupp}${endRow}`, rules: [rules.support] });
+                    currentCol += 3;
+                });
+
+                // エリア平均(最後の列)
+                let colArea = sheet.getColumn(currentCol).letter;
+                sheet.addConditionalFormatting({ ref: `${colArea}${startRow}:${colArea}${endRow}`, rules: [rules.guest] });
+            }
+            processedCount++;
+        }
+
+        if (processedCount === 0) {
+            alert("処理できるデータがありませんでした。");
+            return;
+        }
+
+        const buffer = await workbook.xlsx.writeBuffer();
+        const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = '集客データ_目標フォーマット・色分け完了.xlsx';
+        link.click();
+    }
+</script>
+
+</body>
+</html>
